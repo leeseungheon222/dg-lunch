@@ -1,0 +1,664 @@
+
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>두근두근 급식실</title>
+
+  <style>
+    body {
+      font-family: system-ui, sans-serif;
+      max-width: 600px;
+      margin: 24px auto;
+      padding: 0 16px;
+      color: #333;
+    }
+
+    .header {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    h1 {
+      margin: 0;
+    }
+
+    button {
+      font-size: 16px;
+      padding: 6px 14px;
+      border-radius: 8px;
+      border: 1px solid #ccc;
+      background: #fff;
+      cursor: pointer;
+    }
+
+    button:disabled {
+      opacity: 0.5;
+      cursor: wait;
+    }
+
+    .row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 0;
+      border-bottom: 1px solid #eee;
+    }
+
+    #refreshTime {
+      font-size: 13px;
+      color: #777;
+      margin-top: 10px;
+    }
+
+    #error {
+      color: red;
+      margin-top: 12px;
+      white-space: pre-wrap;
+    }
+
+    /* 순위 그래프 */
+
+    .ranking {
+      margin-top: 32px;
+      padding: 18px;
+      border: 1px solid #eee;
+      border-radius: 12px;
+      background: #fff;
+    }
+
+    .ranking h2 {
+      font-size: 20px;
+      margin: 0 0 18px;
+    }
+
+    .rank-item {
+      margin-bottom: 17px;
+    }
+
+    .rank-info {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 6px;
+      gap: 8px;
+      font-size: 14px;
+    }
+
+    .rank-name {
+      font-weight: 600;
+      overflow-wrap: anywhere;
+    }
+
+    .rank-count {
+      color: #666;
+      white-space: nowrap;
+    }
+
+    .bar-bg {
+      height: 16px;
+      background: #f1f1f1;
+      border-radius: 20px;
+      overflow: hidden;
+    }
+
+    .bar {
+      height: 100%;
+      width: 0;
+      background: linear-gradient(90deg, #ff8da1, #ff426c);
+      border-radius: 20px;
+      transition: width 0.35s ease;
+    }
+
+    .rank-item:first-child .bar {
+      background: linear-gradient(90deg, #ffb347, #ff7043);
+    }
+
+    .rank-empty {
+      color: #999;
+      font-size: 14px;
+    }
+
+  </style>
+</head>
+
+<body>
+
+  <div class="header">
+    <h1>두근두근 급식실</h1>
+    <button id="refreshBtn" onclick="refreshHearts()">
+      🔄 새로고침
+    </button>
+  </div>
+
+  <p id="info">오늘 메뉴를 불러오는 중…</p>
+
+  <p id="refreshTime">하트 읽기 전</p>
+
+  <div id="menus"></div>
+
+  <p id="error"></p>
+
+  <!-- 오늘의 하트 순위 -->
+  <section class="ranking">
+    <h2>🏆 오늘의 하트 순위</h2>
+    <div id="ranking">
+      <p class="rank-empty">하트 데이터를 불러오는 중...</p>
+    </div>
+  </section>
+
+
+  <script>
+
+    // =====================================
+    // 기본 설정
+    // =====================================
+
+    const NEIS =
+      "https://open.neis.go.kr/hub/mealServiceDietInfo";
+
+    const SHEET_URL =
+      "https://script.google.com/macros/s/AKfycbwBFxxUBruXZELhdaUWh6_MsJcdRBJJU64oVHXyhnRGZ6deQnmsyyBczN7Q9EjYQdfU/exec";
+
+    const DAY = 24 * 60 * 60 * 1000;
+
+    const ymd = date =>
+      date.toLocaleDateString("sv-SE", {
+        timeZone: "Asia/Seoul"
+      }).replaceAll("-", "");
+
+
+    // =====================================
+    // Google Sheet 통신 함수
+    // =====================================
+
+    async function callSheet(params) {
+
+      const query = new URLSearchParams(params);
+
+      const url = SHEET_URL + "?" + query.toString();
+
+      try {
+
+        const response = await fetch(url, {
+          method: "GET"
+        });
+
+        if (!response.ok) {
+          throw new Error(
+            "HTTP 오류: " + response.status
+          );
+        }
+
+        const text = await response.text();
+
+        let data;
+
+        try {
+          data = JSON.parse(text);
+        } catch {
+          throw new Error(
+            "JSON 응답 오류: " + text
+          );
+        }
+
+        if (data.ok === false) {
+          throw new Error(
+            data.error || "시트에서 오류가 발생했습니다."
+          );
+        }
+
+        return {
+          text: text,
+          data: data
+        };
+
+      } catch (error) {
+        throw error;
+      }
+
+    }
+
+
+    // =====================================
+    // NEIS 급식 조회
+    // =====================================
+
+    async function getMeal() {
+
+      for (let week = 0; week < 15; week++) {
+
+        const end = new Date(
+          Date.now() - 7 * week * DAY
+        );
+
+        const params = new URLSearchParams({
+
+          Type: "json",
+          ATPT_OFCDC_SC_CODE: "B10",
+          SD_SCHUL_CODE: "7010073",
+          MMEAL_SC_CODE: "2",
+
+          MLSV_FROM_YMD: ymd(
+            new Date(end.getTime() - 6 * DAY)
+          ),
+
+          MLSV_TO_YMD: ymd(end)
+
+        });
+
+        const response = await fetch(
+          NEIS + "?" + params
+        );
+
+        if (!response.ok) {
+          throw new Error(
+            "NEIS HTTP 오류: " + response.status
+          );
+        }
+
+        const data = await response.json();
+
+        if (!data.mealServiceDietInfo) continue;
+
+        const row =
+          data.mealServiceDietInfo[1].row.at(-1);
+
+        const menus = row.DDISH_NM
+          .split("<br/>")
+          .map(item =>
+            item.replace(/\([0-9.\s]*\)/g, "").trim()
+          )
+          .filter(item => item);
+
+        return {
+          day: row.MLSV_YMD,
+          menus: menus
+        };
+
+      }
+
+      return null;
+
+    }
+
+
+    // =====================================
+    // 날짜 안내
+    // =====================================
+
+    function label(day) {
+
+      const date =
+        `${Number(day.slice(4, 6))}월 ` +
+        `${Number(day.slice(6, 8))}일`;
+
+      return day === ymd(new Date())
+        ? `오늘(${date}) 점심입니다.`
+        : `오늘은 급식이 없어 최근 급식(${date})을 보여 줍니다.`;
+
+    }
+
+
+    // =====================================
+    // 하트 데이터
+    // =====================================
+
+    const hearts = {};
+
+    let currentMenus = [];
+
+    let currentDate = "";
+
+
+    // =====================================
+    // 구글 시트에서 하트 수 읽기
+    // =====================================
+
+    async function loadHearts() {
+
+      const result = await callSheet({
+        date: currentDate
+      });
+
+      const counts = result.data.counts || {};
+
+      for (const menu of currentMenus) {
+        hearts[menu] = Number(counts[menu]) || 0;
+      }
+
+      return result;
+
+    }
+
+
+    // =====================================
+    // 마지막 읽기 시각
+    // =====================================
+
+    function updateRefreshTime() {
+
+      const now = new Date();
+
+      const time = now.toLocaleString("ko-KR", {
+        timeZone: "Asia/Seoul",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false
+      });
+
+      document.getElementById("refreshTime").textContent =
+        "마지막 읽기: " + time;
+
+    }
+
+
+    // =====================================
+    // 새로고침
+    // =====================================
+
+    async function refreshHearts() {
+
+      const button =
+        document.getElementById("refreshBtn");
+
+      const error =
+        document.getElementById("error");
+
+      if (button.disabled || !currentDate) return;
+
+      button.disabled = true;
+
+      button.textContent = "읽는 중...";
+
+      error.textContent = "";
+
+      try {
+
+        await loadHearts();
+
+        draw(currentMenus);
+
+        drawRanking();
+
+        updateRefreshTime();
+
+      } catch (err) {
+
+        error.textContent =
+          "하트 읽기 실패: " + err.message;
+
+      } finally {
+
+        button.disabled = false;
+
+        button.textContent = "🔄 새로고침";
+
+      }
+
+    }
+
+
+    // =====================================
+    // 하트 버튼 클릭
+    // =====================================
+
+    async function addHeart(menu, button) {
+
+      if (button.disabled) return;
+
+      const previous = hearts[menu] || 0;
+
+      // 숫자 즉시 증가
+      hearts[menu] = previous + 1;
+
+      button.textContent = `❤️ ${hearts[menu]}`;
+
+      // 그래프도 즉시 갱신
+      drawRanking();
+
+      // 저장 중 버튼 잠금
+      button.disabled = true;
+
+      document.getElementById("error").textContent = "";
+
+      try {
+
+        const result = await callSheet({
+          date: currentDate,
+          menu: menu
+        });
+
+        if (!result.data.ok) {
+          throw new Error("시트 저장에 실패했습니다.");
+        }
+
+      } catch (error) {
+
+        // 저장 실패 시 숫자 복구
+        hearts[menu] = previous;
+
+        button.textContent = `❤️ ${previous}`;
+
+        drawRanking();
+
+        document.getElementById("error").textContent =
+          "하트 저장 실패: " + error.message;
+
+      } finally {
+
+        button.disabled = false;
+
+      }
+
+    }
+
+
+    // =====================================
+    // 메뉴 화면 그리기
+    // =====================================
+
+    function draw(menus) {
+
+      const box = document.getElementById("menus");
+
+      box.replaceChildren();
+
+      for (const menu of menus) {
+
+        const row = document.createElement("div");
+
+        row.className = "row";
+
+        const name = document.createElement("span");
+
+        name.textContent = menu;
+
+        const button = document.createElement("button");
+
+        button.textContent =
+          `❤️ ${hearts[menu] || 0}`;
+
+        button.onclick = () => {
+          addHeart(menu, button);
+        };
+
+        row.append(name, button);
+
+        box.append(row);
+
+      }
+
+    }
+
+
+    // =====================================
+    // 오늘의 하트 순위 그래프
+    // =====================================
+
+    function drawRanking() {
+
+      const box = document.getElementById("ranking");
+
+      box.replaceChildren();
+
+      // 하트 수 기준 내림차순 정렬
+      const sorted = currentMenus
+        .map(menu => ({
+          menu: menu,
+          count: hearts[menu] || 0
+        }))
+        .sort((a, b) => b.count - a.count);
+
+      if (sorted.length === 0) {
+
+        const empty = document.createElement("p");
+
+        empty.className = "rank-empty";
+
+        empty.textContent = "표시할 메뉴가 없습니다.";
+
+        box.append(empty);
+
+        return;
+
+      }
+
+      // 가장 많은 하트 수
+      const max = Math.max(
+        ...sorted.map(item => item.count),
+        1
+      );
+
+      let previousCount = null;
+
+      let rank = 0;
+
+      sorted.forEach((item, index) => {
+
+        // 동점 순위 처리
+        if (item.count !== previousCount) {
+          rank = index + 1;
+        }
+
+        previousCount = item.count;
+
+        // 순위 항목
+        const rankItem = document.createElement("div");
+
+        rankItem.className = "rank-item";
+
+        // 이름 및 하트 수
+        const info = document.createElement("div");
+
+        info.className = "rank-info";
+
+        const name = document.createElement("span");
+
+        name.className = "rank-name";
+
+        name.textContent =
+          `${rank}위  ${item.menu}`;
+
+        const count = document.createElement("span");
+
+        count.className = "rank-count";
+
+        count.textContent =
+          `❤️ ${item.count}`;
+
+        info.append(name, count);
+
+        // 막대 배경
+        const barBg = document.createElement("div");
+
+        barBg.className = "bar-bg";
+
+        // 막대
+        const bar = document.createElement("div");
+
+        bar.className = "bar";
+
+        bar.style.width =
+          (item.count / max * 100) + "%";
+
+        barBg.append(bar);
+
+        rankItem.append(info, barBg);
+
+        box.append(rankItem);
+
+      });
+
+    }
+
+
+    // =====================================
+    // 앱 시작
+    // =====================================
+
+    async function startApp() {
+
+      const info = document.getElementById("info");
+
+      const error = document.getElementById("error");
+
+      try {
+
+        // 1. 급식 조회
+        const meal = await getMeal();
+
+        if (!meal) {
+
+          info.textContent = "급식을 찾지 못했습니다.";
+
+          return;
+
+        }
+
+        currentDate = meal.day;
+
+        currentMenus = meal.menus;
+
+        info.textContent =
+          label(meal.day) +
+          " 좋아하는 메뉴에 하트를 눌러 주세요.";
+
+        // 2. 하트 수 조회
+        await loadHearts();
+
+        // 3. 메뉴 및 순위 표시
+        draw(currentMenus);
+
+        drawRanking();
+
+        // 4. 최초 읽기 시각
+        updateRefreshTime();
+
+      } catch (err) {
+
+        info.textContent =
+          "데이터를 불러오지 못했습니다.";
+
+        error.textContent =
+          "연결 오류: " + err.message;
+
+      }
+
+    }
+
+
+    // 앱 실행
+    startApp();
+
+  </script>
+
+</body>
+</html>
